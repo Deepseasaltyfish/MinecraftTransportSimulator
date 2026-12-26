@@ -1,6 +1,7 @@
 package minecrafttransportsimulator.baseclasses;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -185,6 +186,21 @@ public abstract class EntityManager {
         return list;
     }
 
+    /** Platform-specific snapshot for the normal update pass. Other interfaces keep their existing behaviour. */
+    protected Set<EntityVehicleF_Physics> getSleepingVehicles() {
+        return Collections.emptySet();
+    }
+
+    private static boolean isSleeping(AEntityA_Base entity, Set<EntityVehicleF_Physics> sleeping) {
+        if (sleeping.isEmpty()) {
+            return false;
+        }
+        if (entity instanceof APart) {
+            return sleeping.contains(((APart) entity).vehicleOn);
+        }
+        return entity instanceof EntityVehicleF_Physics && sleeping.contains(entity);
+    }
+
     /**
      * Ticks all entities that exist and need ticking.  These are any entities that
      * are not parts, since parts are ticked by their parents.
@@ -207,11 +223,24 @@ public abstract class EntityManager {
         if (beforePlayer) {
             //Need to do this before updating since defaults have to be set on all entities to ensure VMs run properly.
             world.beginProfiling("VariableModifiers", true);
-            allNormalDefinableTickableEntities.forEach(definable -> definable.setVariableDefaults());
-            allNormalDefinableTickableEntities.forEach(definable -> definable.updateVariableModifiers());
+            // Parts are separately scheduled. Use the same decision for both variable passes and physics.
+            Set<EntityVehicleF_Physics> sleeping = getSleepingVehicles();
+            allNormalDefinableTickableEntities.forEach(definable -> {
+                if (!isSleeping(definable, sleeping)) {
+                    definable.setVariableDefaults();
+                }
+            });
+            allNormalDefinableTickableEntities.forEach(definable -> {
+                if (!isSleeping(definable, sleeping)) {
+                    definable.updateVariableModifiers();
+                }
+            });
             world.endProfiling();
             
             allNormalTickableEntities.forEach(entity -> {
+                if (isSleeping(entity, sleeping)) {
+                    return;
+                }
                 if (!(entity instanceof AEntityG_Towable) || !(((AEntityG_Towable<?>) entity).blockMainUpdateCall())) {
                     doTick(entity);
                 }

@@ -3,9 +3,12 @@ package mcinterface1211;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -413,6 +416,53 @@ public class WrapperWorld extends AWrapperWorld {
     }
 
     @Override
+    protected Set<EntityVehicleF_Physics> getSleepingVehicles() {
+        if (!(world instanceof ServerLevel server) || ConfigSystem.settings.general.chunkloadVehicles.value) {
+            return Collections.emptySet();
+        }
+
+        // A FULL chunk can be held by our own block queries. Check entity simulation instead:
+        // this only reads the existing distance / entity maps, without requesting a chunk.
+        Set<EntityVehicleF_Physics> sleeping = Collections.newSetFromMap(new IdentityHashMap<>());
+        ArrayDeque<EntityVehicleF_Physics> awake = new ArrayDeque<>();
+        for (EntityVehicleF_Physics vehicle : getEntitiesOfType(EntityVehicleF_Physics.class)) {
+            Point3D pos = vehicle.position;
+            if (!server.isPositionEntityTicking(BlockPos.containing(pos.x, pos.y, pos.z)) && !hasPlayerRider(vehicle)) {
+                sleeping.add(vehicle);
+            } else if (vehicle.towedByConnection != null || !vehicle.towingConnections.isEmpty()) {
+                awake.add(vehicle);
+            }
+        }
+
+        // The hitch ticks its trailers recursively. Wake the whole connected train if any
+        // member is active, including a player riding a trailer across a chunk boundary.
+        while (!awake.isEmpty()) {
+            EntityVehicleF_Physics vehicle = awake.removeFirst();
+            if (vehicle.towedByConnection != null && sleeping.remove(vehicle.towedByConnection.towingVehicle)) {
+                awake.add(vehicle.towedByConnection.towingVehicle);
+            }
+            for (var connection : vehicle.towingConnections) {
+                if (sleeping.remove(connection.towedVehicle)) {
+                    awake.add(connection.towedVehicle);
+                }
+            }
+        }
+        return sleeping;
+    }
+
+    private static boolean hasPlayerRider(EntityVehicleF_Physics vehicle) {
+        if (vehicle.rider instanceof IWrapperPlayer && vehicle.rider.isValid()) {
+            return true;
+        }
+        for (APart part : vehicle.allParts) {
+            if (part.rider instanceof IWrapperPlayer && part.rider.isValid()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @Override
     public boolean chunkLoaded(Point3D position) {
         return world.isLoaded(BlockPos.containing(position.x, position.y, position.z));
     }
@@ -595,7 +645,11 @@ public class WrapperWorld extends AWrapperWorld {
                     if (!world.isEmptyBlock(pos)) {
                         BlockState state = world.getBlockState(pos);
                         VoxelShape collisionShape = state.getCollisionShape(world, pos).move(i, j, k);
-                        if (!collisionShape.isEmpty() && Shapes.joinIsNotEmpty(mcShape, collisionShape, BooleanOp.AND) && !state.is(BlockTags.LEAVES)) {
+                        if (LittleTilesCollision.supports(state, collisionShape)) {
+                            if (!state.is(BlockTags.LEAVES) && LittleTilesCollision.collect(collisionShape, mcBox, collisionMotion, mutableCollidingAABBs)) {
+                                box.collidingBlockPositions.add(new Point3D(i, j, k));
+                            }
+                        } else if (!collisionShape.isEmpty() && Shapes.joinIsNotEmpty(mcShape, collisionShape, BooleanOp.AND) && !state.is(BlockTags.LEAVES)) {
                             mutableCollidingAABBs.addAll(collisionShape.toAabbs());
                             box.collidingBlockPositions.add(new Point3D(i, j, k));
                         }
@@ -688,7 +742,12 @@ public class WrapperWorld extends AWrapperWorld {
                             BlockState state = world.getBlockState(pos);
                             VoxelShape collisionShape = state.getCollisionShape(world, pos).move(i, j, k);
                             if (!state.is(BlockTags.LEAVES)) {
-                                if (collisionShape != null && !collisionShape.isEmpty() && Shapes.joinIsNotEmpty(mcShape, collisionShape, BooleanOp.AND)) {
+                                if (LittleTilesCollision.supports(state, collisionShape)) {
+                                    // A miss above a slope does not make the entire block air for the next box.
+                                    if (LittleTilesCollision.collect(collisionShape, mcBox, null, null)) {
+                                        return true;
+                                    }
+                                } else if (!collisionShape.isEmpty() && Shapes.joinIsNotEmpty(mcShape, collisionShape, BooleanOp.AND)) {
                                     return true;
                                 } else {
                                     knownAirBlocks.add(pos);
