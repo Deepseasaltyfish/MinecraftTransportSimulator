@@ -3,9 +3,12 @@ package mcinterface1211;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -410,6 +413,53 @@ public class WrapperWorld extends AWrapperWorld {
     @Override
     public boolean isInsideBorder(Point3D position) {
         return world.getWorldBorder().isWithinBounds(BlockPos.containing(position.x, position.y, position.z));
+    }
+
+    @Override
+    protected Set<EntityVehicleF_Physics> getSleepingVehicles() {
+        if (!(world instanceof ServerLevel server) || ConfigSystem.settings.general.chunkloadVehicles.value) {
+            return Collections.emptySet();
+        }
+
+        // A FULL chunk can be held by our own block queries. Check entity simulation instead:
+        // this only reads the existing distance / entity maps, without requesting a chunk.
+        Set<EntityVehicleF_Physics> sleeping = Collections.newSetFromMap(new IdentityHashMap<>());
+        ArrayDeque<EntityVehicleF_Physics> awake = new ArrayDeque<>();
+        for (EntityVehicleF_Physics vehicle : getEntitiesOfType(EntityVehicleF_Physics.class)) {
+            Point3D pos = vehicle.position;
+            if (!server.isPositionEntityTicking(BlockPos.containing(pos.x, pos.y, pos.z)) && !hasPlayerRider(vehicle)) {
+                sleeping.add(vehicle);
+            } else if (vehicle.towedByConnection != null || !vehicle.towingConnections.isEmpty()) {
+                awake.add(vehicle);
+            }
+        }
+
+        // The hitch ticks its trailers recursively. Wake the whole connected train if any
+        // member is active, including a player riding a trailer across a chunk boundary.
+        while (!awake.isEmpty()) {
+            EntityVehicleF_Physics vehicle = awake.removeFirst();
+            if (vehicle.towedByConnection != null && sleeping.remove(vehicle.towedByConnection.towingVehicle)) {
+                awake.add(vehicle.towedByConnection.towingVehicle);
+            }
+            for (var connection : vehicle.towingConnections) {
+                if (sleeping.remove(connection.towedVehicle)) {
+                    awake.add(connection.towedVehicle);
+                }
+            }
+        }
+        return sleeping;
+    }
+
+    private static boolean hasPlayerRider(EntityVehicleF_Physics vehicle) {
+        if (vehicle.rider instanceof IWrapperPlayer && vehicle.rider.isValid()) {
+            return true;
+        }
+        for (APart part : vehicle.allParts) {
+            if (part.rider instanceof IWrapperPlayer && part.rider.isValid()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override
